@@ -1,4 +1,4 @@
-let sb, me, isAdmin = false, cur = null, rooms = [], names = {}, unread = {}, pinned = new Set(), rec, chunks = [];
+let seen = new Set(), lastId = 0, sb, me, isAdmin = false, cur = null, rooms = [], names = {}, unread = {}, pinned = new Set(), rec, chunks = [];
 const DAY = 864e5;
 
 async function boot() {
@@ -19,6 +19,7 @@ async function start(s) {
   me = s.userId; isAdmin = s.isAdmin; await keepAlive(); isAdmin = S.get().isAdmin;
   const cfg = await (await fetch('/api/config')).json();
   sb = supabase.createClient(cfg.url, cfg.anon, { accessToken: async () => S.get()?.token, auth: { persistSession: false } });
+  sb.realtime.setAuth(S.get().token);
   $('#app').hidden = false; $('#adminLink').hidden = !isAdmin;
   await loadRooms();
   sb.channel('all')
@@ -26,7 +27,19 @@ async function start(s) {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'pins' }, () => loadPins())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'rooms' }, loadRooms)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'room_members' }, loadRooms).subscribe();
+  const { data: top } = await sb.from('messages').select('id').order('id', { ascending: false }).limit(1);
+  lastId = top?.[0]?.id || 0;
   setInterval(prune, 60e3);
+  setInterval(() => sb.realtime.setAuth(S.get().token), 5 * 60e3);
+  // ตัวสำรอง: ดึงข้อความใหม่ทุก 5 วินาที เผื่อ Realtime ไม่ส่งมา (ข้อความที่ซ้ำจะถูกข้าม)
+  let tick = 0;
+  setInterval(async () => {
+    tick++;
+    const { data } = await sb.from('messages').select('*').gt('id', lastId).order('id');
+    for (const m of data || []) { await onMsg(m); lastId = Math.max(lastId, m.id); }
+    if (cur) loadPins();
+    if (tick % 6 === 0) loadRooms();
+  }, 5000);
 }
 
 async function loadRooms() {
@@ -74,6 +87,7 @@ async function togglePin(id) {
 }
 
 async function draw(m) {
+  if (document.querySelector(`.m[data-id="${m.id}"]`)) return;
   const d = document.createElement('div'); d.className = 'm' + (m.user_id === me ? ' me' : '') + (pinned.has(m.id) ? ' pinned' : '');
   d.dataset.id = m.id; d.dataset.t = new Date(m.created_at).getTime();
   const w = document.createElement('small');
@@ -92,6 +106,7 @@ async function draw(m) {
 function prune() { if (isAdmin) return; document.querySelectorAll('.m').forEach((d) => { if (Date.now() - d.dataset.t > DAY && !pinned.has(+d.dataset.id)) d.remove(); }); }
 
 async function onMsg(m) {
+  if (seen.has(m.id)) return; seen.add(m.id);
   if (!names[m.user_id]) await loadRooms();
   if (m.room_id === cur) await draw(m);
   if (m.user_id === me) return;
@@ -105,8 +120,10 @@ async function onMsg(m) {
 }
 
 async function send(kind, extra) {
-  const { error } = await sb.from('messages').insert({ room_id: cur, user_id: me, kind, ...extra });
-  if (error) alert('ส่งไม่สำเร็จ');
+  const { data, error } = await sb.from('messages').insert({ room_id: cur, user_id: me, kind, ...extra }).select().single();
+  if (error) return alert('ส่งไม่สำเร็จ');
+  seen.add(data.id);                       // แสดงข้อความของเราทันที ไม่ต้องรอ Realtime
+  if (data.room_id === cur) draw(data);
 }
 $('#form').onsubmit = (e) => { e.preventDefault(); const t = $('#text').value.trim(); if (!t) return; $('#text').value = ''; send('text', { body: t }); };
 async function upload(blob, kind, ext) {
