@@ -12,7 +12,7 @@ $('#go').onclick = async () => {
     $('#login').hidden = true; start(s);
   } catch (e) { $('#msg').textContent = e.message; }
 };
-$('#c').onkeydown = (e) => e.key === 'Enter' && $('#go').click();
+$('#c').onkeydown = (e) => { if (e.key === 'Enter') $('#go').click(); };
 $('#out').onclick = () => { S.clear(); location.reload(); };
 
 async function start(s) {
