@@ -1,0 +1,58 @@
+:root{--bg:#eef1f4;--panel:#fff;--ink:#1b2430;--mute:#6b7785;--acc:#2f5d8a;--mine:#dbe8f5;--line:#d5dbe2}
+@media (prefers-color-scheme:dark){:root{--bg:#171c22;--panel:#1f262e;--ink:#e6eaee;--mute:#8d99a6;--acc:#6fa3d6;--mine:#27415c;--line:#2e3742}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 'IBM Plex Sans Thai',system-ui,sans-serif}
+button,input{font:inherit;color:inherit}
+button{background:var(--acc);color:#fff;border:0;border-radius:6px;padding:.5rem .9rem;cursor:pointer}
+button.ghost{background:none;color:var(--acc);border:1px solid var(--line)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+input{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:.55rem .7rem;width:100%}
+#login{max-width:340px;margin:12vh auto;padding:0 1rem;display:grid;gap:.8rem}
+#login label{display:grid;gap:.25rem;color:var(--mute);font-size:.9rem}
+#msg{color:var(--mute);min-height:1.5em;margin:0}
+#app{display:grid;grid-template-columns:280px 1fr;height:100%}
+aside{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+header{display:flex;align-items:center;gap:.5rem;padding:.7rem 1rem;border-bottom:1px solid var(--line);background:var(--panel)}
+header b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#adm{display:flex;gap:.4rem;padding:.6rem 1rem}
+#rooms{list-style:none;margin:0;padding:0;overflow:auto;flex:1}
+#rooms li{padding:.8rem 1rem;border-bottom:1px solid var(--line);cursor:pointer;display:flex;justify-content:space-between}
+#rooms li.on{background:var(--mine)}
+.badge{background:var(--acc);color:#fff;border-radius:99px;padding:0 .5rem;font-size:.8rem}
+#chat{display:flex;flex-direction:column;min-height:0}
+#log{flex:1;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:.5rem}
+.m{max-width:min(75%,520px);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.45rem .7rem;overflow-wrap:anywhere}
+.m.me{align-self:flex-end;background:var(--mine)}
+.m small{display:block;color:var(--mute);font-size:.75rem}
+.m img,.m video{max-width:100%;border-radius:6px;display:block}
+#form{display:flex;gap:.5rem;padding:.7rem 1rem;background:var(--panel);border-top:1px solid var(--line)}
+.clip{display:grid;place-items:center;width:2.4rem;border:1px solid var(--line);border-radius:6px;color:var(--acc);cursor:pointer}
+#rec.on{background:#c0392b;color:#fff;border-color:#c0392b}
+#back{display:none}
+@media (max-width:720px){#app{grid-template-columns:1fr}#chat{display:none}#app.in-room aside{display:none}#app.in-room #chat{display:flex}#back{display:block}}
+a.btn{display:inline-block;text-decoration:none;border-radius:6px;padding:.5rem .9rem}
+a.btn.ghost{border:1px solid var(--line);color:var(--acc)}
+.mute{color:var(--mute);font-size:.9rem}
+#pins{border-bottom:1px solid var(--line);background:var(--panel);max-height:7rem;overflow:auto}
+.pin{display:flex;gap:.5rem;align-items:center;padding:.35rem 1rem;font-size:.9rem}
+.pin span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pin button,.pinbtn{padding:0 .4rem;font-size:.75rem}
+.m.pinned{border-color:var(--acc)}
+.pinbtn{margin-left:.4rem;border:0;opacity:.5}
+.adminpage header{flex-wrap:wrap}
+.adminpage main{max-width:1000px;margin:0 auto;padding:1rem;display:grid;gap:1rem}
+.adminpage header button{margin-right:.25rem}
+.row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+.row input:not([type=checkbox]){flex:1;min-width:180px;width:auto}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:1rem;display:grid;gap:.6rem}
+.members{display:flex;flex-wrap:wrap;gap:.3rem .9rem}.chk input{width:auto}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;background:var(--panel)}
+th,td{text-align:left;padding:.5rem .6rem;border-bottom:1px solid var(--line);vertical-align:middle}
+.acts{display:flex;gap:.3rem;flex-wrap:wrap}
+.acts button,.acts select{padding:.25rem .5rem;font-size:.85rem}
+select{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px}
+.off{color:#c0392b}
+#banner{background:var(--mine);padding:.7rem 1rem;display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
+#banner code{font-size:1.15rem;letter-spacing:.08em;font-weight:600}
