@@ -56,3 +56,4 @@ select{background:var(--panel);color:var(--ink);border:1px solid var(--line);bor
 .off{color:#c0392b}
 #banner{background:var(--mine);padding:.7rem 1rem;display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
 #banner code{font-size:1.15rem;letter-spacing:.08em;font-weight:600}
+#c{-webkit-text-security:disc}
