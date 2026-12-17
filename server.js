@@ -1,14 +1,13 @@
 import express from 'express';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
-import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 
-const { SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_KEY, SUPABASE_JWT_SECRET,
-  BOOTSTRAP_ADMIN = 'admin', PORT = 3000 } = process.env;
+const { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SECRET_KEY, BOOTSTRAP_ADMIN = 'admin', PORT = 3000 } = process.env;
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const db = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, { auth: { persistSession: false } });
+const noSession = { auth: { persistSession: false, autoRefreshToken: false } };
+const db = createClient(SUPABASE_URL, SUPABASE_SECRET_KEY, noSession);
 
 const app = express();
 app.set('trust proxy', 1);
@@ -24,7 +23,7 @@ app.use(helmet({ contentSecurityPolicy: { directives: {
 app.use(express.json({ limit: '10kb' }));
 app.use(express.static('public'));
 app.get('/healthz', (_, r) => r.send('ok'));
-app.get('/api/config', (_, r) => r.json({ url: SUPABASE_URL, anon: SUPABASE_ANON_KEY }));
+app.get('/api/config', (_, r) => r.json({ url: SUPABASE_URL, key: SUPABASE_PUBLISHABLE_KEY }));
 
 const norm = (s) => String(s || '').trim().toLowerCase().slice(0, 40);
 const isId = (s) => /^[0-9a-f-]{36}$/.test(s);
@@ -34,8 +33,18 @@ const verify = (code, stored) => {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 };
 const newCode = () => Array.from({ length: 12 }, () => ALPHABET[crypto.randomInt(ALPHABET.length)]).join('');
-const sign = (id) => jwt.sign({ aud: 'authenticated', role: 'authenticated', sub: id }, SUPABASE_JWT_SECRET, { expiresIn: '24h' });
 const codeOk = (c) => c && (!c.expires_at || new Date(c.expires_at) > new Date());
+const setBan = (id, banned) => db.auth.admin.updateUserById(id, { ban_duration: banned ? '876000h' : 'none' });
+
+// ผู้ใช้ทุกคนเป็นบัญชี Supabase Auth จริง (อีเมลสมมติ + รหัสผ่านสุ่มที่ไม่มีใครเห็น) -> ได้ session มาตรฐานของ Supabase
+async function createAccount(username, is_admin) {
+  const { data, error } = await db.auth.admin.createUser({
+    email: `${crypto.randomUUID()}@users.example.com`, password: crypto.randomBytes(32).toString('hex'), email_confirm: true });
+  if (error) throw error;
+  const { error: e2 } = await db.from('profiles').insert({ id: data.user.id, username, is_admin });
+  if (e2) { await db.auth.admin.deleteUser(data.user.id); throw e2; }
+  return data.user.id;
+}
 
 async function loadUser(id) {
   const [{ data: u }, { data: c }] = await Promise.all([
@@ -45,8 +54,9 @@ async function loadUser(id) {
 }
 async function auth(req, res, next) {
   try {
-    const p = jwt.verify((req.headers.authorization || '').slice(7), SUPABASE_JWT_SECRET, { audience: 'authenticated' });
-    req.user = await loadUser(p.sub); if (!req.user) throw 0; next();
+    const { data, error } = await db.auth.getUser((req.headers.authorization || '').slice(7));
+    if (error || !data.user) throw 0;
+    req.user = await loadUser(data.user.id); if (!req.user) throw 0; next();
   } catch { res.status(401).json({ error: 'เซสชันหมดอายุ' }); }
 }
 const adminOnly = (req, res, next) => auth(req, res, () => (req.user.is_admin ? next() : res.status(403).json({ error: 'ไม่มีสิทธิ์' })));
@@ -56,16 +66,24 @@ const bad = (userMsg) => { throw { userMsg }; };
 // ---- ผู้ใช้ทั่วไป ----
 app.post('/api/login', rateLimit({ windowMs: 15 * 60e3, limit: 20 }), async (req, res) => {
   const fail = () => res.status(401).json({ error: 'ชื่อผู้ใช้หรือรหัสไม่ถูกต้อง หรือรหัสหมดอายุ/ถูกล็อก' });
-  const { data: u } = await db.from('profiles').select('id,is_admin,active').eq('username', norm(req.body.username)).maybeSingle();
-  if (!u || !u.active) return fail();
-  const { data: c } = await db.from('login_codes').select('*').eq('user_id', u.id).maybeSingle();
-  if (!codeOk(c) || c.attempts >= 5) return fail();
-  if (!verify(String(req.body.code || '').trim().toUpperCase(), c.code_hash)) {
-    await db.from('login_codes').update({ attempts: c.attempts + 1 }).eq('user_id', u.id); return fail();
-  }
-  res.json({ token: sign(u.id), userId: u.id, isAdmin: u.is_admin });
+  try {
+    const { data: u } = await db.from('profiles').select('id,active').eq('username', norm(req.body.username)).maybeSingle();
+    if (!u || !u.active) return fail();
+    const { data: c } = await db.from('login_codes').select('*').eq('user_id', u.id).maybeSingle();
+    if (!codeOk(c) || c.attempts >= 5) return fail();
+    if (!verify(String(req.body.code || '').trim().toUpperCase(), c.code_hash)) {
+      await db.from('login_codes').update({ attempts: c.attempts + 1 }).eq('user_id', u.id); return fail();
+    }
+    const pw = crypto.randomBytes(32).toString('hex');
+    const { data: upd, error } = await db.auth.admin.updateUserById(u.id, { password: pw, ban_duration: 'none' });
+    if (error) return fail();
+    const { data, error: e2 } = await createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, noSession)
+      .auth.signInWithPassword({ email: upd.user.email, password: pw });
+    if (e2) return fail();
+    res.json({ access_token: data.session.access_token, refresh_token: data.session.refresh_token });
+  } catch { fail(); }
 });
-app.post('/api/refresh', auth, (req, res) => res.json({ token: sign(req.user.id), isAdmin: req.user.is_admin }));
+app.get('/api/me', auth, (req, res) => res.json({ userId: req.user.id, isAdmin: req.user.is_admin }));
 
 // ---- Admin: ผู้ใช้ ----
 app.get('/api/admin/users', adminOnly, wrap(async () => {
@@ -75,19 +93,23 @@ app.get('/api/admin/users', adminOnly, wrap(async () => {
   return u.map((x) => ({ ...x, code: c.find((k) => k.user_id === x.id) || null }));
 }));
 app.post('/api/admin/users', adminOnly, wrap(async (r) => {
-  const { error } = await db.from('profiles').insert({ username: norm(r.body.username), is_admin: !!r.body.is_admin });
-  if (error) bad('สร้างไม่สำเร็จ (ชื่อซ้ำหรือรูปแบบไม่ถูกต้อง: a-z 0-9 _ . - ยาว 3-32)'); return { ok: true };
+  try { await createAccount(norm(r.body.username), !!r.body.is_admin); }
+  catch { bad('สร้างไม่สำเร็จ (ชื่อซ้ำหรือรูปแบบไม่ถูกต้อง: a-z 0-9 _ . - ยาว 3-32)'); }
+  return { ok: true };
 }));
 app.patch('/api/admin/users/:id', adminOnly, wrap(async (r) => {
   if (!isId(r.params.id)) bad('ไม่พบผู้ใช้');
   if (r.params.id === r.user.id) bad('ไม่สามารถแก้สิทธิ์ของตัวเองได้');
   const patch = {}; for (const k of ['is_admin', 'active']) if (typeof r.body[k] === 'boolean') patch[k] = r.body[k];
-  await db.from('profiles').update(patch).eq('id', r.params.id); return { ok: true };
+  await db.from('profiles').update(patch).eq('id', r.params.id);
+  if ('active' in patch) await setBan(r.params.id, !patch.active);
+  return { ok: true };
 }));
 app.delete('/api/admin/users/:id', adminOnly, wrap(async (r) => {
   if (!isId(r.params.id) || r.params.id === r.user.id) bad('ลบไม่ได้');
   const { error } = await db.from('profiles').delete().eq('id', r.params.id);
-  if (error) bad('ผู้ใช้นี้มีข้อความในระบบ ให้ปิดใช้งานแทนการลบ'); return { ok: true };
+  if (error) bad('ผู้ใช้นี้มีข้อความในระบบ ให้ปิดใช้งานแทนการลบ');
+  await db.auth.admin.deleteUser(r.params.id); return { ok: true };
 }));
 // ออกรหัสใหม่: days = null (ไม่หมดอายุ) หรือจำนวนวัน; รหัสเดิมใช้ไม่ได้ทันที; แสดงรหัสให้เห็นครั้งเดียว
 app.post('/api/admin/users/:id/code', adminOnly, wrap(async (r) => {
@@ -97,11 +119,13 @@ app.post('/api/admin/users/:id/code', adminOnly, wrap(async (r) => {
   const code = newCode();
   const { error } = await db.from('login_codes').upsert({ user_id: r.params.id, code_hash: hash(code), attempts: 0,
     expires_at: d === null ? null : new Date(Date.now() + d * 864e5).toISOString(), created_at: new Date().toISOString() });
-  if (error) bad('ออกรหัสไม่สำเร็จ'); return { code };
+  if (error) bad('ออกรหัสไม่สำเร็จ');
+  await setBan(r.params.id, false); return { code };
 }));
 app.delete('/api/admin/users/:id/code', adminOnly, wrap(async (r) => {
   if (!isId(r.params.id) || r.params.id === r.user.id) bad('เพิกถอนไม่ได้');
-  await db.from('login_codes').delete().eq('user_id', r.params.id); return { ok: true };
+  await db.from('login_codes').delete().eq('user_id', r.params.id);
+  await setBan(r.params.id, true); return { ok: true };
 }));
 
 // ---- Admin: ห้อง ----
@@ -137,8 +161,10 @@ app.delete('/api/admin/rooms/:id', adminOnly, wrap(async (r) => {
 // สร้างแอดมินคนแรกอัตโนมัติ (ครั้งเดียว) และพิมพ์รหัสลง log
 const { count } = await db.from('profiles').select('id', { count: 'exact', head: true }).eq('is_admin', true);
 if (!count) {
-  const { data: u } = await db.from('profiles').insert({ username: norm(BOOTSTRAP_ADMIN), is_admin: true }).select('id').single();
-  if (u) { const code = newCode(); await db.from('login_codes').insert({ user_id: u.id, code_hash: hash(code) });
-    console.log(`[SETUP] admin="${norm(BOOTSTRAP_ADMIN)}" code=${code}  (ไม่หมดอายุ — ล็อกอินแล้วให้ออกรหัสใหม่ทันที)`); }
+  try {
+    const id = await createAccount(norm(BOOTSTRAP_ADMIN), true), code = newCode();
+    await db.from('login_codes').insert({ user_id: id, code_hash: hash(code) });
+    console.log(`[SETUP] admin="${norm(BOOTSTRAP_ADMIN)}" code=${code}  (ไม่หมดอายุ — ล็อกอินแล้วให้ออกรหัสใหม่ทันที)`);
+  } catch (e) { console.error('[SETUP] สร้างแอดมินไม่สำเร็จ:', e?.message || e); }
 }
 app.listen(PORT, () => console.log('up'));
