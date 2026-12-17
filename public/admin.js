@@ -26,7 +26,7 @@ async function usersView() {
       if (u.code && !confirm('รหัสเดิมของผู้ใช้นี้จะใช้ไม่ได้ทันที ดำเนินการต่อ?')) return;
       try { const j = await api(`/api/admin/users/${u.id}/code`, 'POST', { days: JSON.parse(sel.value) }); showCode(u.username, j.code); render(); } catch (x) { fail(x); } } });
     const act = (text, fn, cls = 'ghost') => h('button', { className: cls, textContent: text, onclick: async () => { try { await fn(); render(); } catch (x) { fail(x); } } });
-    const self = u.id === S.get().userId;
+    const self = u.id === ME.userId;
     return h('tr', {},
       h('td', { textContent: u.username + (self ? ' (คุณ)' : '') }),
       h('td', { textContent: u.is_admin ? 'admin' : 'ผู้ใช้' }),
@@ -64,4 +64,4 @@ async function roomsView() {
 function render() { $('#tUsers').className = tab === 'users' ? '' : 'ghost'; $('#tRooms').className = tab === 'rooms' ? '' : 'ghost'; (tab === 'users' ? usersView : roomsView)().catch(fail); }
 $('#tUsers').onclick = () => { tab = 'users'; render(); };
 $('#tRooms').onclick = () => { tab = 'rooms'; render(); };
-const s = validSession(); if (!s || !s.isAdmin) location.href = '/'; else keepAlive().then(render);
+(async () => { await initSb(); if (!(await loadMe())?.isAdmin) { location.href = '/'; return; } keepAlive(); render(); })();
