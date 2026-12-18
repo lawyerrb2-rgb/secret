@@ -1,4 +1,4 @@
-let seen = new Set(), lastId = 0, me, isAdmin = false, cur = null, rooms = [], names = {}, unread = {}, pinned = new Set(), rec, chunks = [];
+let seen = new Set(), lastId = 0, me, isAdmin = false, cur = null, rooms = [], names = {}, meta = {}, lastRead = {}, pinned = new Set(), rec, chunks = [];
 const DAY = 864e5;
 
 async function boot() {
@@ -21,6 +21,7 @@ $('#out').onclick = async () => { await sb.auth.signOut({ scope: 'local' }); loc
 
 async function start() {
   me = ME.userId; isAdmin = ME.isAdmin; keepAlive();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && cur) markRead(cur); });
   sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT') location.reload(); });
   $('#login').hidden = true; $('#app').hidden = false; $('#adminLink').hidden = !isAdmin;
   await loadRooms();
@@ -28,7 +29,10 @@ async function start() {
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (p) => onMsg(p.new))
     .on('postgres_changes', { event: '*', schema: 'public', table: 'pins' }, () => loadPins())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'rooms' }, loadRooms)
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'room_members' }, loadRooms).subscribe();
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'room_members' }, loadRooms)
+    // อ่านห้องจากอีกเครื่อง -> อัปเดตสถานะที่เครื่องนี้ทันที
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'room_reads' }, (p) => {
+      const n = p.new; if (n?.room_id && +new Date(n.last_read) > (lastRead[n.room_id] || 0)) loadRooms(); }).subscribe();
   const { data: top } = await sb.from('messages').select('id').order('id', { ascending: false }).limit(1);
   lastId = top?.[0]?.id || 0;
   setInterval(prune, 60e3);
@@ -44,17 +48,49 @@ async function start() {
 }
 
 async function loadRooms() {
-  const [{ data: r }, { data: p }] = await Promise.all([sb.from('rooms').select('id,name').order('name'), sb.from('profiles').select('id,username')]);
+  const [{ data: r }, { data: p }, { data: rr }, { data: ms }] = await Promise.all([
+    sb.from('rooms').select('id,name').order('name'), sb.from('profiles').select('id,username'),
+    sb.from('room_reads').select('room_id,last_read'),
+    sb.from('messages').select('room_id,user_id,created_at').order('created_at', { ascending: false }).limit(1000)]);
   rooms = r || []; (p || []).forEach((u) => (names[u.id] = u.username));
   $('#who').textContent = names[me] || '';
+  // เวลาอ่านล่าสุดเก็บในฐานข้อมูล (room_reads) จึงซิงก์ทุกเครื่อง; นับ "ยังไม่ได้อ่าน" = ข้อความของคนอื่นที่ใหม่กว่านั้น
+  for (const x of rr || []) lastRead[x.room_id] = Math.max(lastRead[x.room_id] || 0, +new Date(x.last_read));
+  meta = {};
+  for (const x of ms || []) {
+    const t = +new Date(x.created_at), o = meta[x.room_id] || (meta[x.room_id] = { last: 0, unread: 0 });
+    if (t > o.last) o.last = t;
+    if (x.user_id !== me && t > (lastRead[x.room_id] || 0)) o.unread++;
+  }
+  if (cur && !document.hidden && meta[cur]) { setRead(cur, meta[cur].last); meta[cur].unread = 0; }
+  renderRooms();
+}
+
+// เรียง: ห้องที่ยังไม่ได้อ่านขึ้นก่อน (ใหม่สุดอยู่บนสุด) แล้วตามด้วยห้องที่อ่านแล้ว (เรียงตามข้อความล่าสุด)
+function renderRooms() {
+  const m = (id) => meta[id] || { last: 0, unread: 0 };
+  const list = rooms.slice().sort((a, b) => (m(b.id).unread > 0) - (m(a.id).unread > 0) || m(b.id).last - m(a.id).last || a.name.localeCompare(b.name, 'th'));
   const ul = $('#rooms'); ul.replaceChildren();
-  if (!rooms.length) { const li = document.createElement('li'); li.className = 'mute'; li.textContent = 'ยังไม่มีห้องที่คุณเข้าได้'; ul.append(li); }
-  rooms.forEach((x) => {
-    const li = document.createElement('li'); li.className = x.id === cur ? 'on' : '';
+  if (!list.length) { const li = document.createElement('li'); li.className = 'mute'; li.textContent = 'ยังไม่มีห้องที่คุณเข้าได้'; ul.append(li); }
+  let total = 0;
+  list.forEach((x) => {
+    const u = m(x.id).unread; total += u;
+    const li = document.createElement('li'); li.className = (x.id === cur ? 'on ' : '') + (u ? 'unread' : '');
     const n = document.createElement('span'); n.textContent = x.name; li.append(n);
-    if (unread[x.id]) { const b = document.createElement('span'); b.className = 'badge'; b.textContent = unread[x.id]; li.append(b); }
+    if (u) { const b = document.createElement('span'); b.className = 'badge'; b.textContent = u > 99 ? '99+' : u; b.setAttribute('aria-label', `ยังไม่ได้อ่าน ${u} ข้อความ`); li.append(b); }
     li.onclick = () => openRoom(x); ul.append(li);
   });
+  document.title = (total ? `(${total}) ` : '') + 'ห้องแชทส่วนตัว';
+}
+function setRead(id, t) {                  // บันทึกเวลาอ่านลงฐานข้อมูล (เฉพาะเมื่อเดินหน้า)
+  if (t <= (lastRead[id] || 0)) return;
+  lastRead[id] = t;
+  sb.from('room_reads').upsert({ user_id: me, room_id: id, last_read: new Date(t).toISOString() }, { onConflict: 'user_id,room_id' })
+    .then(({ error }) => { if (error) console.warn('save read failed'); });
+}
+function markRead(id) {
+  const o = meta[id] || (meta[id] = { last: 0, unread: 0 });
+  setRead(id, o.last); o.unread = 0; renderRooms();
 }
 
 // ขอลิงก์ไฟล์ทั้งชุดในคำขอเดียว (เร็วกว่าขอทีละไฟล์มาก)
@@ -65,8 +101,8 @@ async function signed(paths) {
 }
 
 async function openRoom(r) {
-  cur = r.id; unread[r.id] = 0; $('#title').textContent = r.name; $('#form').hidden = false;
-  $('#app').classList.add('in-room'); loadRooms(); await loadPins();
+  cur = r.id; markRead(r.id); $('#title').textContent = r.name; $('#form').hidden = false;
+  $('#app').classList.add('in-room'); await loadPins();
   const { data } = await sb.from('messages').select('*').eq('room_id', r.id).order('created_at', { ascending: false }).limit(100);
   const rows = (data || []).reverse(), urls = await signed(rows.filter((m) => m.file_path).map((m) => m.file_path));
   $('#log').replaceChildren(); for (const m of rows) await draw(m, urls);
@@ -117,21 +153,24 @@ function prune() { if (isAdmin) return; document.querySelectorAll('.m').forEach(
 async function onMsg(m) {
   if (seen.has(m.id)) return; seen.add(m.id);
   if (!names[m.user_id]) await loadRooms();
+  const o = meta[m.room_id] || (meta[m.room_id] = { last: 0, unread: 0 });
+  o.last = Math.max(o.last, +new Date(m.created_at));
   if (m.room_id === cur) await draw(m);
-  if (m.user_id === me) return;
-  if (m.room_id !== cur || document.hidden) {
-    unread[m.room_id] = (unread[m.room_id] || 0) + 1; loadRooms();
-    const room = rooms.find((x) => x.id === m.room_id);
-    if ('Notification' in window && Notification.permission === 'granted')
-      new Notification(`${room?.name || 'แชท'} · ${names[m.user_id] || ''}`, { body: label(m), tag: m.room_id });
-    try { const a = new AudioContext(), o = a.createOscillator(); o.connect(a.destination); o.frequency.value = 880; o.start(); o.stop(a.currentTime + .12); } catch {}
-  }
+  if (m.user_id === me) { if (m.room_id === cur) markRead(m.room_id); else renderRooms(); return; }
+  if (m.room_id === cur && !document.hidden) { markRead(m.room_id); return; }
+  o.unread++; renderRooms();
+  const room = rooms.find((x) => x.id === m.room_id);
+  if ('Notification' in window && Notification.permission === 'granted')
+    new Notification(`${room?.name || 'แชท'} · ${names[m.user_id] || ''}`, { body: label(m), tag: m.room_id });
+  try { const a = new AudioContext(), z = a.createOscillator(); z.connect(a.destination); z.frequency.value = 880; z.start(); z.stop(a.currentTime + .12); } catch {}
 }
 
 async function send(kind, extra) {
   const { data, error } = await sb.from('messages').insert({ room_id: cur, user_id: me, kind, ...extra }).select().single();
   if (error) return alert('ส่งไม่สำเร็จ');
   seen.add(data.id);                       // แสดงข้อความของเราทันที
+  const o = meta[data.room_id] || (meta[data.room_id] = { last: 0, unread: 0 });
+  o.last = Math.max(o.last, +new Date(data.created_at)); markRead(data.room_id);
   if (data.room_id === cur) draw(data);
 }
 $('#form').onsubmit = (e) => { e.preventDefault(); const t = $('#text').value.trim(); if (!t) return; $('#text').value = ''; send('text', { body: t }); };
