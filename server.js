@@ -158,13 +158,22 @@ app.delete('/api/admin/rooms/:id', adminOnly, wrap(async (r) => {
   await db.from('rooms').delete().eq('id', r.params.id); return { ok: true };
 }));
 
-// สร้างแอดมินคนแรกอัตโนมัติ (ครั้งเดียว) และพิมพ์รหัสลง log
-const { count } = await db.from('profiles').select('id', { count: 'exact', head: true }).eq('is_admin', true);
-if (!count) {
+// กันเซิร์ฟเวอร์ล้มเงียบ ๆ: พิมพ์สาเหตุลง log แทน
+process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e?.message || e));
+process.on('uncaughtException', (e) => console.error('[uncaughtException]', e?.message || e));
+app.use((err, req, res, next) => { console.error('[error]', err?.message || err); res.status(500).json({ error: 'เกิดข้อผิดพลาด' }); });
+
+// เปิดพอร์ตก่อนเสมอ เพื่อให้ Render เห็นว่าเซิร์ฟเวอร์พร้อม (ไม่รอ Supabase)
+app.listen(PORT, '0.0.0.0', () => console.log(`up on port ${PORT}`));
+
+// สร้างแอดมินคนแรกอัตโนมัติ (ครั้งเดียว) และพิมพ์รหัสลง log -- ทำหลังเปิดพอร์ต
+(async () => {
   try {
+    const { count, error } = await db.from('profiles').select('id', { count: 'exact', head: true }).eq('is_admin', true);
+    if (error) { console.error('[SETUP] อ่านตาราง profiles ไม่ได้ (รัน schema.sql แล้วหรือยัง? คีย์ถูกไหม?):', error.message); return; }
+    if (count) return;
     const id = await createAccount(norm(BOOTSTRAP_ADMIN), true), code = newCode();
     await db.from('login_codes').insert({ user_id: id, code_hash: hash(code) });
     console.log(`[SETUP] admin="${norm(BOOTSTRAP_ADMIN)}" code=${code}  (ไม่หมดอายุ — ล็อกอินแล้วให้ออกรหัสใหม่ทันที)`);
   } catch (e) { console.error('[SETUP] สร้างแอดมินไม่สำเร็จ:', e?.message || e); }
-}
-app.listen(PORT, () => console.log('up'));
+})();
